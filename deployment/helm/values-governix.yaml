@@ -1,0 +1,16 @@
+image:
+  repository: docker.io/zbbfufu/casavue
+  tag: latest
+  pullPolicy: Always
+ingress:
+  annotations:
+    cert-manager.io/cluster-issuer: le-prod
+  class: traefik
+  enabled: true
+  hosts:
+    - host: home.k8s.furgerot.fr
+      paths: []
+  tls:
+    - hosts:
+        - home.k8s.furgerot.fr
+      secretName: home-cert
