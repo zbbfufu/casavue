@@ -71,6 +71,7 @@ func main() {
 		return
 	}
 	go getAndWatchKubernetesIngressItems(kconfig)
+	go getAndWatchKubernetesGateways(kconfig)
 	go getAndWatchKubernetesGatewayRoutes(kconfig)
 
 	// httpserver.go

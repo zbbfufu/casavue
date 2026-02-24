@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -18,6 +19,32 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	gatewayversioned "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 )
+
+type GatewayStore struct {
+	sync.RWMutex
+	items map[string]gatewayv1.Gateway
+}
+
+var gatewayStore GatewayStore
+
+func (gs *GatewayStore) write(key string, value gatewayv1.Gateway) {
+	gs.Lock()
+	gs.items[key] = value
+	gs.Unlock()
+}
+
+func (gs *GatewayStore) read(key string) (gatewayv1.Gateway, bool) {
+	gs.RLock()
+	result, ok := gs.items[key]
+	gs.RUnlock()
+	return result, ok
+}
+
+func (gs *GatewayStore) delete(key string) {
+	gs.Lock()
+	delete(gs.items, key)
+	gs.Unlock()
+}
 
 func getKubeConfig(kubeconfigPath string) *rest.Config {
 	// creates the in-cluster config
@@ -178,7 +205,39 @@ func createDashEntryFromHTTPRoute(it *gatewayv1.HTTPRoute) (string, DashEntry) {
 	description := ""
 	iconURL := ""
 
-	// Check for TLS - simplified logic or annotations?
+	// Check for TLS
+	for _, parentRef := range it.Spec.ParentRefs {
+		ns := it.Namespace
+		if parentRef.Namespace != nil {
+			ns = string(*parentRef.Namespace)
+		}
+		gwName := string(parentRef.Name)
+		gwKey := ns + "/" + gwName
+
+		gateway, ok := gatewayStore.read(gwKey)
+		if ok {
+			for _, listener := range gateway.Spec.Listeners {
+				// Check if the route is attached to this listener
+				// If SectionName is specified in ParentRef, it must match
+				if parentRef.SectionName != nil && *parentRef.SectionName != listener.Name {
+					continue
+				}
+				// If Port is specified in ParentRef, it must match
+				if parentRef.Port != nil && *parentRef.Port != listener.Port {
+					continue
+				}
+
+				// If we found a matching listener, check its protocol
+				if listener.Protocol == gatewayv1.HTTPSProtocolType || listener.Protocol == gatewayv1.TLSProtocolType {
+					protocol = "https://"
+					break
+				}
+			}
+		}
+		if protocol == "https://" {
+			break
+		}
+	}
 
 	URL := ""
 	if len(it.Spec.Hostnames) > 0 {
@@ -307,4 +366,65 @@ func getAndWatchKubernetesGatewayRoutes(kconfig *rest.Config) {
 		time.Sleep(time.Second)
 	}
 
+}
+
+func getAndWatchKubernetesGateways(kconfig *rest.Config) {
+	log.Info("Getting Kubernetes Gateway API Gateways")
+
+	clientset, err := gatewayversioned.NewForConfig(kconfig)
+	if err != nil {
+		log.Warn("Error creating Gateway API config: ", err)
+		return
+	}
+
+	// Double check resource availability just in case
+	resources, err := clientset.Discovery().ServerResourcesForGroupVersion("gateway.networking.k8s.io/v1")
+	if err != nil {
+		log.Info("Could not query for server resources in gateway.networking.k8s.io/v1, skipping Gateway watch: ", err)
+		return
+	}
+	gatewaySupported := false
+	for _, resource := range resources.APIResources {
+		if resource.Name == "gateways" && resource.Kind == "Gateway" {
+			gatewaySupported = true
+			break
+		}
+	}
+	if !gatewaySupported {
+		log.Info("Gateway resource not available on the cluster, skipping Gateway watch.")
+		return
+	}
+
+	// Initialize store
+	gatewayStore.items = make(map[string]gatewayv1.Gateway)
+
+	watchlist := cache.NewListWatchFromClient(clientset.GatewayV1().RESTClient(), "gateways", metav1.NamespaceAll, fields.Everything())
+	_, controller := cache.NewInformer(
+		watchlist,
+		&gatewayv1.Gateway{},
+		time.Second*0,
+		cache.ResourceEventHandlerFuncs{
+			AddFunc: func(obj interface{}) {
+				gw := obj.(*gatewayv1.Gateway)
+				log.Debug("Gateway added: ", gw.Name)
+				gatewayStore.write(gw.Namespace+"/"+gw.Name, *gw)
+			},
+			DeleteFunc: func(obj interface{}) {
+				gw := obj.(*gatewayv1.Gateway)
+				log.Debug("Gateway deleted: ", gw.Name)
+				gatewayStore.delete(gw.Namespace + "/" + gw.Name)
+			},
+			UpdateFunc: func(oldObj, newObj interface{}) {
+				gw := newObj.(*gatewayv1.Gateway)
+				log.Debug("Gateway updated: ", gw.Name)
+				gatewayStore.write(gw.Namespace+"/"+gw.Name, *gw)
+			},
+		},
+	)
+
+	stop := make(chan struct{})
+	go controller.Run(stop)
+	for {
+		time.Sleep(time.Second)
+	}
 }
