@@ -57,10 +57,14 @@ jobs:
       - name: Set tag variables
         run: |
           TAG="$(cat VERSION_APP.txt | tr -dc '[0-9].')-${{ matrix.flavour }}"
-          echo "TAG=$TAG" >> $GITHUB_ENV
-          if [[ "${{ matrix.flavour }}" == "distroless" ]]; then
+          if [[ "${GITHUB_REF_NAME}" != "main" ]]; then
+            # a branch build gets its own tag and never moves "latest"
+            BRANCH="$(echo "${GITHUB_REF_NAME}" | tr -c '[:alnum:].\n-' '-')"
+            TAG="${TAG}-${BRANCH}-${GITHUB_SHA::7}"
+          elif [[ "${{ matrix.flavour }}" == "distroless" ]]; then
             echo "LATEST=latest" >> $GITHUB_ENV
           fi
+          echo "TAG=$TAG" >> $GITHUB_ENV
 
       - name: Log in to the Container registry
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
@@ -136,7 +140,7 @@ jobs:
       contents: write
     needs:
       - build-and-push-image
-    if: needs.build-and-push-image.result == 'success'
+    if: needs.build-and-push-image.result == 'success' && github.ref_name == 'main'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
