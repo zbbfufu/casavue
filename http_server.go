@@ -46,7 +46,8 @@ func entriesApiHandler(w http.ResponseWriter, r *http.Request) {
 	// Set the content type to JSON
 	w.Header().Set("Content-Type", "application/json")
 
-	items := dashboardItems.get()
+	// the same service may be exposed more than once, e.g. over http:// and https://
+	items := dedupeByURL(dashboardItems.get())
 	if !*staticMode {
 		// the dashboard loads its icons from this server, which is the only way
 		// the browser gets them from the hosts refusing a foreign page

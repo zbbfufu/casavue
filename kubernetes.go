@@ -62,8 +62,14 @@ func processAnnotations(annotations map[string]string) (description, nameOverrid
 // overriding the displayed name or moving an annotation cannot leave an item
 // behind under the old key, and identically named Ingresses in different
 // namespaces do not overwrite each other.
+// An HTTPRoute is kept under its own prefix: during a migration an Ingress and an
+// HTTPRoute commonly share namespace and name, and must not replace each other.
 func storeKey(obj metav1.Object) string {
-	return obj.GetNamespace() + "/" + obj.GetName()
+	key := obj.GetNamespace() + "/" + obj.GetName()
+	if _, ok := obj.(*gatewayv1.HTTPRoute); ok {
+		return "httproute:" + key
+	}
+	return key
 }
 
 // displayName is what the dashboard shows for an item.
@@ -436,10 +442,15 @@ func dashEntryEventHandlers(entryFunc func(interface{}) (DashEntry, bool)) cache
 
 		DeleteFunc: func(obj interface{}) {
 			// when the watch connection dropped, the object arrives as a tombstone
-			// whose Key is already "namespace/name"
+			// whose Key is "namespace/name"
 			if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-				log.Info("Dashboard item deleted: ", tomb.Key)
-				dashboardItems.delete(tomb.Key)
+				// the last known object gives the key with its kind prefix
+				key := tomb.Key
+				if meta, ok := tomb.Obj.(metav1.Object); ok {
+					key = storeKey(meta)
+				}
+				log.Info("Dashboard item deleted: ", key)
+				dashboardItems.delete(key)
 				return
 			}
 			if meta, ok := obj.(metav1.Object); ok {

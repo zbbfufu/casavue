@@ -93,7 +93,7 @@ func refreshItems() {
 		log.Debug("Creating folder if non-existent: ", filepath.Dir(compiledVuePath+"/"+staticApiPath))
 		os.MkdirAll(filepath.Dir(compiledVuePath+staticApiPath), os.ModePerm)
 
-		err := exportConfigAsJSONFile(dashboardItems.get(), compiledVuePath+staticApiPath)
+		err := exportConfigAsJSONFile(dedupeByURL(dashboardItems.get()), compiledVuePath+staticApiPath)
 		if err != nil {
 			fmt.Printf("Error creating JSON file: %v\n", err)
 		}
